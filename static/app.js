@@ -3399,8 +3399,13 @@ async function checkAlerts(){
    ═══════════════════════════════════ */
 let _fmSnaps=[];             // [{ts, prices:Map(sym->price)}] 가격 스냅샷 이력
 let _fmCooldown={};          // sym -> 마지막 알림 ts (중복 소리 방지)
-let _fmAlarmOn=false;        // 소리 알림 on/off
+let _fmAlarmOn=true;         // 소리 알림 on/off (기본 켜짐)
 let _fmAudioCtx=null;
+function _fmEnsureAudio(){
+    try{_fmAudioCtx=_fmAudioCtx||new (window.AudioContext||window.webkitAudioContext)();if(_fmAudioCtx.state==='suspended')_fmAudioCtx.resume();}catch(e){}
+}
+// 첫 사용자 동작(클릭/키/터치) 때 오디오 잠금 자동 해제 — 버튼 안 눌러도 소리 남
+['pointerdown','keydown','touchstart'].forEach(ev=>document.addEventListener(ev,_fmEnsureAudio,{once:true,capture:true}));
 let _fmRecent=[];            // 최근 감지 내역 (표시용)
 const FM_WINDOW_MS=60000;    // 1분 창
 const FM_MIN_TURNOVER=5e6;   // 24h 거래대금 500만$ 이상만 (잡코인 노이즈 제거)
@@ -3416,8 +3421,7 @@ function toggleFastMoverAlarm(){
     _fmAlarmOn=!_fmAlarmOn;
     const btn=document.getElementById('fmAlarmBtn');
     if(_fmAlarmOn){
-        // 오디오 컨텍스트는 사용자 클릭 시점에 열어야 브라우저 자동재생 차단을 통과한다
-        try{_fmAudioCtx=_fmAudioCtx||new (window.AudioContext||window.webkitAudioContext)();if(_fmAudioCtx.state==='suspended')_fmAudioCtx.resume();}catch(e){}
+        _fmEnsureAudio();
         fmBeep(); // 켤 때 테스트 비프
         if(btn){btn.textContent='🔔 알람 ON';btn.style.background=R;btn.style.color='#fff';btn.style.borderColor=R;}
     }else{
@@ -3486,7 +3490,7 @@ async function scanFastMovers(){
         }
     }
     if(_fmRecent.length>25)_fmRecent.length=25;
-    if(fresh>0&&_fmAlarmOn)fmBeep();
+    if(fresh>0&&_fmAlarmOn){_fmEnsureAudio();fmBeep();}
     if(statusEl){
         statusEl.innerHTML=`감시 ${prices.size}개 · 기준 ${baseAgeS}초 전 · 임계값 ±${thr}% · <b style="color:${movers.length?R:TX}">${movers.length?`현재 ${movers.length}개 급변 중`:'급변 없음'}</b>`;
     }
@@ -3494,13 +3498,13 @@ async function scanFastMovers(){
     if(movers.length||_fmRecent.length){
         const cur=movers.map(m=>`<div class="alert-item">
                 <span class="sym">${m.sym.replace('USDT','')}</span>
-                <span class="spike" style="color:${m.pct>=0?G:R}">${m.pct>=0?'▲ 급등':'▼ 급락'} ${m.pct>=0?'+':''}${m.pct.toFixed(2)}% <span style="color:${TX}">(${m.win}초)</span></span>
+                <span class="spike" style="color:${YL}">⚡ 급변 ${m.pct>=0?'+':''}${m.pct.toFixed(2)}% <span style="color:${TX}">(${m.win}초)</span></span>
                 <span style="color:${TX}">가격:${fp(m.price)}</span>
             </div>`).join('');
         const hist=_fmRecent.map(m=>`<div class="alert-item" style="opacity:.65">
                 <span style="color:${TX};font-size:10px;">${fmtHM(m.ts)}</span>
                 <span class="sym">${m.sym.replace('USDT','')}</span>
-                <span style="color:${m.pct>=0?G:R};font-size:11px;">${m.pct>=0?'+':''}${m.pct.toFixed(2)}%</span>
+                <span style="color:${YL};font-size:11px;">${m.pct>=0?'+':''}${m.pct.toFixed(2)}%</span>
                 <span style="color:${TX}">${fp(m.price)}</span>
             </div>`).join('');
         listEl.innerHTML=(movers.length?`<div style="font-size:10px;color:${TX};margin:2px 0;">● 현재 급변</div>${cur}`:'')
