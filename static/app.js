@@ -3432,16 +3432,18 @@ function fmBeep(){
     if(!_fmAudioCtx)return;
     try{
         const ctx=_fmAudioCtx,t0=ctx.currentTime;
-        [[880,0],[1320,0.18]].forEach(([freq,dt])=>{
+        const tone=(freq,start,dur)=>{
             const o=ctx.createOscillator(),g=ctx.createGain();
             o.type='sine';o.frequency.value=freq;
             o.connect(g);g.connect(ctx.destination);
-            const t=t0+dt;
+            const t=t0+start;
             g.gain.setValueAtTime(0.0001,t);
             g.gain.exponentialRampToValueAtTime(0.35,t+0.02);
-            g.gain.exponentialRampToValueAtTime(0.0001,t+0.16);
-            o.start(t);o.stop(t+0.17);
-        });
+            g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+            o.start(t);o.stop(t+dur+0.02);
+        };
+        // 삐뽀삐뽀 경보 (2회 왕복, 약 1.2초)
+        [0,0.6].forEach(b=>{ tone(740,b,0.26); tone(1100,b+0.28,0.26); });
     }catch(e){}
 }
 async function scanFastMovers(){
