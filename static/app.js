@@ -3520,8 +3520,14 @@ async function scanFastMovers(){
    거래소 순유입 (CoinGlass, 24h) — 맥 크론이 gh-data-cg 로 올린 JSON 을 읽음
    CoinGlass API 는 암호화/서명헤더라 브라우저가 직접 못 읽어 우회 파이프라인 사용
    ═══════════════════════════════════ */
-let _cgFlows=null, _cgFlowsGen=null, _cgLastKey='';
+let _cgFlows=null, _cgFlowsGen=null, _cgLastKey='', _cgRequested=new Set();
 const CG_FLOWS_URL='https://raw.githubusercontent.com/YHL-1991/bybit-dashboard/gh-data-cg/coinglass_flows.json';
+// 목록에 없는 코인을 검색하면 백엔드에 등록 → 맥 크론이 다음 주기에 수집(아무 코인이나 자동 커버)
+function _cgRequestCoin(base){
+    if(!base||_cgRequested.has(base))return;
+    _cgRequested.add(base);
+    fetch('/api/cg-watch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol:base})}).catch(()=>{});
+}
 async function fetchCgFlows(){
     try{
         const j=await fetchJSON(CG_FLOWS_URL+'?t='+Math.floor(Date.now()/60000));
@@ -3551,7 +3557,8 @@ function renderCgFlows(){
     if(!_cgFlows){el.innerHTML='<span style="color:'+TX+'">불러오는 중...</span>';return;}
     const f=_cgFlows[base];
     if(!f){
-        el.innerHTML=`<span style="color:${TX}">${base} 관심목록에 없음 — 추가 요청하면 다음 주기 반영</span>`;
+        _cgRequestCoin(base); // 자동 등록 → 다음 크론 주기에 수집
+        el.innerHTML=`<span style="color:${YL}">⏳ ${base} 자동 등록됨 — 다음 갱신(최대 15분)에 표시</span>`;
         return;
     }
     const parts=[_cgPart('현물',f.spot,f.spot_dir)];

@@ -220,6 +220,8 @@ async def _access_gate(request: Request, call_next):
     if not _GATE_ON:
         return await call_next(request)
     path = request.url.path
+    if path == "/api/cg-watch":
+        return await call_next(request)  # 순유입 관심목록: 맥 크론이 무인 조회(민감정보 아님)
     if not any(path.startswith(p) for p in _GATED_PREFIXES):
         return await call_next(request)  # 랜딩/로그인/초대/admin/정적 등은 통과
     if _valid_session(request.cookies.get(_COOKIE_NAME, "")):
@@ -1448,6 +1450,60 @@ async def api_liquidation(symbol: str):
 @app.get("/api/fear-greed")
 async def api_fear_greed():
     return await bybit_api.get_fear_greed_index()
+
+
+# ── 거래소 순유입(CoinGlass) 관심목록 ──
+# 대시보드에서 검색한 코인을 여기에 쌓으면, 맥 크론이 이 목록을 읽어 다음 주기에 수집한다.
+# (CoinGlass API 는 암호화/서명헤더라 서버/대시보드가 직접 못 읽음 → 맥 브라우저 스크레이프)
+import json as _json
+import tempfile as _tempfile
+import os as _os
+import threading as _threading
+
+_CG_WATCH_FILE = _os.path.join(_tempfile.gettempdir(), "cg_watch.json")
+_cg_watch_lock = _threading.Lock()
+
+
+def _cg_watch_load():
+    try:
+        with open(_CG_WATCH_FILE, "r", encoding="utf-8") as f:
+            v = _json.load(f)
+            return v if isinstance(v, list) else []
+    except Exception:
+        return []
+
+
+def _cg_watch_save(lst):
+    try:
+        with open(_CG_WATCH_FILE, "w", encoding="utf-8") as f:
+            _json.dump(lst, f)
+    except Exception:
+        pass
+
+
+@app.get("/api/cg-watch")
+async def api_cg_watch_get():
+    return {"coins": _cg_watch_load()}
+
+
+@app.post("/api/cg-watch")
+async def api_cg_watch_add(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    raw = str(body.get("symbol", "")).upper()
+    sym = "".join(c for c in raw if c.isalnum())[:15]
+    if not sym:
+        return {"ok": False, "coins": _cg_watch_load()}
+    with _cg_watch_lock:
+        lst = _cg_watch_load()
+        if sym in lst:
+            lst.remove(sym)
+        lst.insert(0, sym)
+        lst = lst[:40]          # 최근 40개만 유지(크론 실행시간 제한)
+        _cg_watch_save(lst)
+    return {"ok": True, "coins": lst}
 
 
 @app.get("/api/volume-alerts")
