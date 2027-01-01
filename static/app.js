@@ -3517,6 +3517,52 @@ async function scanFastMovers(){
 }
 
 /* ═══════════════════════════════════
+   거래소 순유입 (CoinGlass, 24h) — 맥 크론이 gh-data-cg 로 올린 JSON 을 읽음
+   CoinGlass API 는 암호화/서명헤더라 브라우저가 직접 못 읽어 우회 파이프라인 사용
+   ═══════════════════════════════════ */
+let _cgFlows=null, _cgFlowsGen=null, _cgLastKey='';
+const CG_FLOWS_URL='https://raw.githubusercontent.com/YHL-1991/bybit-dashboard/gh-data-cg/coinglass_flows.json';
+async function fetchCgFlows(){
+    try{
+        const j=await fetchJSON(CG_FLOWS_URL+'?t='+Math.floor(Date.now()/60000));
+        if(j&&j.flows){_cgFlows=j.flows;_cgFlowsGen=j.generated_at;_cgLastKey='';renderCgFlows();}
+    }catch(e){/* 파일 아직 없음/네트워크 → 조용히 무시 */}
+}
+function _cgAgeStr(iso){
+    if(!iso)return'';
+    const m=Math.floor((Date.now()-new Date(iso).getTime())/60000);
+    if(m<1)return'방금';if(m<60)return m+'분 전';
+    const h=Math.floor(m/60);return h+'시간 '+(m%60)+'분 전';
+}
+function _cgPart(label,val,dir){
+    // dir 이 outflow/redemptions 면 유출(빨강), inflow/subscriptions 면 유입(초록)
+    const out=/out|redemp/i.test(dir||'');
+    const color=val==null?TX:(out?R:G);
+    const v=(val==null||val==='')?'—':val;
+    return `<span style="color:${TX}">${label}</span> <b style="color:${color}">${v}</b>`;
+}
+function renderCgFlows(){
+    const el=document.getElementById('cgFlowContent');
+    if(!el)return;
+    if(isStock(currentSymbol)){el.innerHTML='<span style="color:'+TX+'">코인 전용</span>';return;}
+    const base=currentSymbol.replace('USDT','');
+    const key=base+'|'+(_cgFlowsGen||'');
+    if(key===_cgLastKey)return; _cgLastKey=key;
+    if(!_cgFlows){el.innerHTML='<span style="color:'+TX+'">불러오는 중...</span>';return;}
+    const f=_cgFlows[base];
+    if(!f){
+        el.innerHTML=`<span style="color:${TX}">${base} 관심목록에 없음 — 추가 요청하면 다음 주기 반영</span>`;
+        return;
+    }
+    const parts=[_cgPart('현물',f.spot,f.spot_dir)];
+    if(f.vol_pct)parts.push(`<span style="color:${TX};font-size:11px;">거래량 ${f.vol_pct}</span>`);
+    if(f.fut!=null)parts.push(_cgPart('선물',f.fut,(f.fut_usd||0)<0?'out':'in'));
+    if(f.etf!=null)parts.push(_cgPart('ETF',f.etf,f.etf_dir));
+    parts.push(`<span style="color:${TX};font-size:10px;margin-left:auto;">CoinGlass · ${_cgAgeStr(_cgFlowsGen)}</span>`);
+    el.innerHTML=parts.join('<span style="color:'+TX+';margin:0 2px;">·</span>');
+}
+
+/* ═══════════════════════════════════
    WebSocket
    ═══════════════════════════════════ */
 let liqFeedItems=[],whaleFeedItems=[];
@@ -5613,6 +5659,8 @@ async function refreshAll(){
         if(refreshCount%10===0) tasks.push(checkAlerts());
         // 매 5초: 1분 급변 스캐너 (±5%, 소리 알림)
         if(refreshCount%5===0) tasks.push(scanFastMovers());
+        // 매 60초: 거래소 순유입(CoinGlass) JSON 갱신
+        if(refreshCount%60===0||refreshCount===1) tasks.push(fetchCgFlows());
         // 매 5초: 김치프리미엄 (실시간 forex 반영)
         if(refreshCount%5===0) tasks.push(updateKimchiPremium());
         // 매 30초: 전문가 컨센서스
@@ -5670,6 +5718,7 @@ document.getElementById('symbolSelect').addEventListener('change',e=>{
     if(isStock(currentSymbol)){
         updateOrderbook(); // placeholder 렌더
     }
+    renderCgFlows(); // 거래소 순유입: 종목 바뀌면 즉시 갱신(캐시 사용)
     refreshAll();connectWS();
     // 새 종목 MTF 즉시 갱신
     setTimeout(()=>{updateMultiTimeframeAnalysis();updateMultiPeriodLiquidation();updateMultiExchangeLiquidation();},300);
