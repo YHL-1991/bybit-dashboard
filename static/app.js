@@ -3395,6 +3395,122 @@ async function checkAlerts(){
 }
 
 /* ═══════════════════════════════════
+   1분 급변 스캐너 (±5% / 60초) — 브라우저 측, 소리 알림
+   ═══════════════════════════════════ */
+let _fmSnaps=[];             // [{ts, prices:Map(sym->price)}] 가격 스냅샷 이력
+let _fmCooldown={};          // sym -> 마지막 알림 ts (중복 소리 방지)
+let _fmAlarmOn=false;        // 소리 알림 on/off
+let _fmAudioCtx=null;
+let _fmRecent=[];            // 최근 감지 내역 (표시용)
+const FM_WINDOW_MS=60000;    // 1분 창
+const FM_MIN_TURNOVER=5e6;   // 24h 거래대금 500만$ 이상만 (잡코인 노이즈 제거)
+const FM_COOLDOWN_MS=180000; // 같은 코인 3분 쿨다운
+const FM_KEEP_MS=95000;      // 스냅샷 보관 기간
+
+function fmThreshold(){
+    const el=document.getElementById('fmThreshold');
+    const v=el?parseFloat(el.value):5;
+    return (isFinite(v)&&v>0)?v:5;
+}
+function toggleFastMoverAlarm(){
+    _fmAlarmOn=!_fmAlarmOn;
+    const btn=document.getElementById('fmAlarmBtn');
+    if(_fmAlarmOn){
+        // 오디오 컨텍스트는 사용자 클릭 시점에 열어야 브라우저 자동재생 차단을 통과한다
+        try{_fmAudioCtx=_fmAudioCtx||new (window.AudioContext||window.webkitAudioContext)();if(_fmAudioCtx.state==='suspended')_fmAudioCtx.resume();}catch(e){}
+        fmBeep(); // 켤 때 테스트 비프
+        if(btn){btn.textContent='🔔 알람 ON';btn.style.background=R;btn.style.color='#fff';btn.style.borderColor=R;}
+    }else{
+        if(btn){btn.textContent='🔕 알람 OFF';btn.style.background='var(--bg-primary)';btn.style.color='var(--text-secondary)';btn.style.borderColor='var(--border)';}
+    }
+}
+function fmBeep(){
+    if(!_fmAudioCtx)return;
+    try{
+        const ctx=_fmAudioCtx,t0=ctx.currentTime;
+        [[880,0],[1320,0.18]].forEach(([freq,dt])=>{
+            const o=ctx.createOscillator(),g=ctx.createGain();
+            o.type='sine';o.frequency.value=freq;
+            o.connect(g);g.connect(ctx.destination);
+            const t=t0+dt;
+            g.gain.setValueAtTime(0.0001,t);
+            g.gain.exponentialRampToValueAtTime(0.35,t+0.02);
+            g.gain.exponentialRampToValueAtTime(0.0001,t+0.16);
+            o.start(t);o.stop(t+0.17);
+        });
+    }catch(e){}
+}
+async function scanFastMovers(){
+    const statusEl=document.getElementById('fmStatus');
+    const listEl=document.getElementById('fastMoverList');
+    if(!listEl)return;
+    let tickers;
+    try{ tickers=await bybitAllTickers(); }
+    catch(e){ if(statusEl)statusEl.textContent='티커 조회 실패 (한국 회선에서만 동작)'; return; }
+    const now=Date.now();
+    const prices=new Map();
+    for(const t of tickers){
+        const sym=t.symbol;
+        if(!sym||!sym.endsWith('USDT'))continue;
+        if(parseFloat(t.turnover24h||0)<FM_MIN_TURNOVER)continue;
+        const p=parseFloat(t.lastPrice||0);
+        if(p>0)prices.set(sym,p);
+    }
+    _fmSnaps.push({ts:now,prices});
+    while(_fmSnaps.length&&now-_fmSnaps[0].ts>FM_KEEP_MS)_fmSnaps.shift();
+    const span=now-_fmSnaps[0].ts;
+    const thr=fmThreshold();
+    if(span<45000){ // 1분 기준선이 아직 안 쌓임
+        if(statusEl)statusEl.textContent=`기준 데이터 수집 중... (${Math.round(span/1000)}/60초) · 임계값 ±${thr}%`;
+        return;
+    }
+    // 60초 전에 가장 가까운 스냅샷을 기준선으로 (없으면 가장 오래된 것)
+    let base=_fmSnaps[0];
+    for(const s of _fmSnaps){ if(now-s.ts>=FM_WINDOW_MS) base=s; else break; }
+    const baseAgeS=Math.round((now-base.ts)/1000);
+    const movers=[];
+    for(const [sym,p] of prices){
+        const bp=base.prices.get(sym);
+        if(!bp||bp<=0)continue;
+        const pct=(p-bp)/bp*100;
+        if(Math.abs(pct)>=thr)movers.push({sym,pct,price:p,win:baseAgeS});
+    }
+    movers.sort((a,b)=>Math.abs(b.pct)-Math.abs(a.pct));
+    // 쿨다운 안 지난 새 급변만 소리 + 이력
+    let fresh=0;
+    for(const m of movers){
+        if(!_fmCooldown[m.sym]||now-_fmCooldown[m.sym]>FM_COOLDOWN_MS){
+            _fmCooldown[m.sym]=now;
+            _fmRecent.unshift({...m,ts:now});
+            fresh++;
+        }
+    }
+    if(_fmRecent.length>25)_fmRecent.length=25;
+    if(fresh>0&&_fmAlarmOn)fmBeep();
+    if(statusEl){
+        statusEl.innerHTML=`감시 ${prices.size}개 · 기준 ${baseAgeS}초 전 · 임계값 ±${thr}% · <b style="color:${movers.length?R:TX}">${movers.length?`현재 ${movers.length}개 급변 중`:'급변 없음'}</b>`;
+    }
+    const fmtHM=ts=>{const d=new Date(ts);return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`;};
+    if(movers.length||_fmRecent.length){
+        const cur=movers.map(m=>`<div class="alert-item">
+                <span class="sym">${m.sym.replace('USDT','')}</span>
+                <span class="spike" style="color:${m.pct>=0?G:R}">${m.pct>=0?'▲ 급등':'▼ 급락'} ${m.pct>=0?'+':''}${m.pct.toFixed(2)}% <span style="color:${TX}">(${m.win}초)</span></span>
+                <span style="color:${TX}">가격:${fp(m.price)}</span>
+            </div>`).join('');
+        const hist=_fmRecent.map(m=>`<div class="alert-item" style="opacity:.65">
+                <span style="color:${TX};font-size:10px;">${fmtHM(m.ts)}</span>
+                <span class="sym">${m.sym.replace('USDT','')}</span>
+                <span style="color:${m.pct>=0?G:R};font-size:11px;">${m.pct>=0?'+':''}${m.pct.toFixed(2)}%</span>
+                <span style="color:${TX}">${fp(m.price)}</span>
+            </div>`).join('');
+        listEl.innerHTML=(movers.length?`<div style="font-size:10px;color:${TX};margin:2px 0;">● 현재 급변</div>${cur}`:'')
+            +(_fmRecent.length?`<div style="font-size:10px;color:${TX};margin:6px 0 2px;">최근 감지</div>${hist}`:'');
+    }else{
+        listEl.innerHTML='<div style="color:#8b949e;font-size:11px;">급변 없음. 모니터링 중...</div>';
+    }
+}
+
+/* ═══════════════════════════════════
    WebSocket
    ═══════════════════════════════════ */
 let liqFeedItems=[],whaleFeedItems=[];
@@ -5489,6 +5605,8 @@ async function refreshAll(){
         if(refreshCount%3===0) tasks.push(updateLiquidation(),updateMarketIndicators());
         // 매 10초: 거래량알람 (무거운 API)
         if(refreshCount%10===0) tasks.push(checkAlerts());
+        // 매 5초: 1분 급변 스캐너 (±5%, 소리 알림)
+        if(refreshCount%5===0) tasks.push(scanFastMovers());
         // 매 5초: 김치프리미엄 (실시간 forex 반영)
         if(refreshCount%5===0) tasks.push(updateKimchiPremium());
         // 매 30초: 전문가 컨센서스
