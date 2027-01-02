@@ -3521,8 +3521,11 @@ async function scanFastMovers(){
    CoinGlass API 는 암호화/서명헤더라 브라우저가 직접 못 읽어 우회 파이프라인 사용
    ═══════════════════════════════════ */
 let _cgFlows=null, _cgFlowsGen=null, _cgLastKey='', _cgRequested=new Set();
+let _cgPollTimer=null, _cgPollBase=null, _cgPollStart=0;
 const CG_FLOWS_URL='https://raw.githubusercontent.com/YHL-1991/bybit-dashboard/gh-data-cg/coinglass_flows.json';
-// 목록에 없는 코인을 검색하면 백엔드에 등록 → 맥 크론이 다음 주기에 수집(아무 코인이나 자동 커버)
+const CG_POLL_MS=8000;         // 온디맨드: 8초마다 신선본 확인
+const CG_POLL_MAX_MS=120000;   // 최대 2분까지 대기
+// 검색한 코인을 백엔드에 등록 → 맥 데몬이 즉시 실시간 수집(아무 코인이나 커버)
 function _cgRequestCoin(base){
     if(!base||_cgRequested.has(base))return;
     _cgRequested.add(base);
@@ -3530,9 +3533,29 @@ function _cgRequestCoin(base){
 }
 async function fetchCgFlows(){
     try{
-        const j=await fetchJSON(CG_FLOWS_URL+'?t='+Math.floor(Date.now()/60000));
+        // 매 호출마다 고유 버스터 → raw CDN 우회, 항상 최신 커밋 반영(온디맨드 수집 즉시 보임)
+        const j=await fetchJSON(CG_FLOWS_URL+'?t='+Date.now());
         if(j&&j.flows){_cgFlows=j.flows;_cgFlowsGen=j.generated_at;_cgLastKey='';renderCgFlows();}
     }catch(e){/* 파일 아직 없음/네트워크 → 조용히 무시 */}
+}
+function _cgStopPoll(){ if(_cgPollTimer){clearInterval(_cgPollTimer);_cgPollTimer=null;} _cgPollBase=null; }
+function _cgStartPoll(base){
+    if(_cgPollBase===base&&_cgPollTimer)return;   // 이미 같은 코인 수집 대기 중
+    _cgStopPoll();
+    _cgPollBase=base; _cgPollStart=Date.now();
+    _cgRequestCoin(base);
+    _cgPollTimer=setInterval(()=>{
+        if(currentSymbol.replace('USDT','')!==base){_cgStopPoll();return;}   // 종목 바뀜
+        if(_cgFlows&&_cgFlows[base]){_cgStopPoll();_cgLastKey='';renderCgFlows();return;}
+        if(Date.now()-_cgPollStart>CG_POLL_MAX_MS){
+            _cgStopPoll();
+            const el=document.getElementById('cgFlowContent');
+            if(el&&currentSymbol.replace('USDT','')===base)
+                el.innerHTML=`<span style="color:${TX}">${base} 거래소 유입 데이터 없음 (미집계 코인일 수 있음)</span>`;
+            return;
+        }
+        fetchCgFlows();
+    },CG_POLL_MS);
 }
 function _cgAgeStr(iso){
     if(!iso)return'';
@@ -3550,23 +3573,27 @@ function _cgPart(label,val,dir){
 function renderCgFlows(){
     const el=document.getElementById('cgFlowContent');
     if(!el)return;
-    if(isStock(currentSymbol)){el.innerHTML='<span style="color:'+TX+'">코인 전용</span>';return;}
+    if(isStock(currentSymbol)){_cgStopPoll();el.innerHTML='<span style="color:'+TX+'">코인 전용</span>';return;}
     const base=currentSymbol.replace('USDT','');
-    const key=base+'|'+(_cgFlowsGen||'');
-    if(key===_cgLastKey)return; _cgLastKey=key;
-    if(!_cgFlows){el.innerHTML='<span style="color:'+TX+'">불러오는 중...</span>';return;}
-    const f=_cgFlows[base];
-    if(!f){
-        _cgRequestCoin(base); // 자동 등록 → 다음 크론 주기에 수집
-        el.innerHTML=`<span style="color:${YL}">⏳ ${base} 자동 등록됨 — 다음 갱신(최대 15분)에 표시</span>`;
+    const f=_cgFlows&&_cgFlows[base];
+    if(f){
+        _cgStopPoll();
+        const key=base+'|'+(_cgFlowsGen||'');
+        if(key===_cgLastKey)return; _cgLastKey=key;
+        const parts=[_cgPart('현물',f.spot,f.spot_dir)];
+        if(f.vol_pct)parts.push(`<span style="color:${TX};font-size:11px;">거래량 ${f.vol_pct}</span>`);
+        if(f.fut!=null)parts.push(_cgPart('선물',f.fut,(f.fut_usd||0)<0?'out':'in'));
+        if(f.etf!=null)parts.push(_cgPart('ETF',f.etf,f.etf_dir));
+        parts.push(`<span style="color:${TX};font-size:10px;margin-left:auto;">CoinGlass · ${_cgAgeStr(_cgFlowsGen)}</span>`);
+        el.innerHTML=parts.join('<span style="color:'+TX+';margin:0 2px;">·</span>');
         return;
     }
-    const parts=[_cgPart('현물',f.spot,f.spot_dir)];
-    if(f.vol_pct)parts.push(`<span style="color:${TX};font-size:11px;">거래량 ${f.vol_pct}</span>`);
-    if(f.fut!=null)parts.push(_cgPart('선물',f.fut,(f.fut_usd||0)<0?'out':'in'));
-    if(f.etf!=null)parts.push(_cgPart('ETF',f.etf,f.etf_dir));
-    parts.push(`<span style="color:${TX};font-size:10px;margin-left:auto;">CoinGlass · ${_cgAgeStr(_cgFlowsGen)}</span>`);
-    el.innerHTML=parts.join('<span style="color:'+TX+';margin:0 2px;">·</span>');
+    // 데이터 없음 → 온디맨드 수집 시작 + 로딩 표시(플레이스홀더/15분 문구 없음)
+    if(_cgPollBase===base&&_cgPollTimer)return;   // 이미 로딩 중이면 유지(깜빡임 방지)
+    _cgLastKey='';
+    el.innerHTML=`<span style="color:${YL}">⏳ ${base} 입금량 불러오는 중…</span>`
+        +`<span style="color:${TX};font-size:10px;margin-left:8px;">맥 수집기 실시간 조회 (보통 30초~1분)</span>`;
+    _cgStartPoll(base);
 }
 
 /* ═══════════════════════════════════
