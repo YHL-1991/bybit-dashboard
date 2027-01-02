@@ -3402,7 +3402,12 @@ let _fmCooldown={};          // sym -> 마지막 알림 ts (중복 소리 방지
 let _fmAlarmOn=true;         // 소리 알림 on/off (기본 켜짐)
 let _fmAudioCtx=null;
 function _fmEnsureAudio(){
-    try{_fmAudioCtx=_fmAudioCtx||new (window.AudioContext||window.webkitAudioContext)();if(_fmAudioCtx.state==='suspended')_fmAudioCtx.resume();}catch(e){}
+    // AudioContext 만들고 resume() 끝날 때까지 기다리는 Promise 반환
+    try{
+        _fmAudioCtx=_fmAudioCtx||new (window.AudioContext||window.webkitAudioContext)();
+        if(_fmAudioCtx.state==='suspended')return _fmAudioCtx.resume().then(()=>_fmAudioCtx).catch(()=>_fmAudioCtx);
+        return Promise.resolve(_fmAudioCtx);
+    }catch(e){return Promise.resolve(null);}
 }
 // 첫 사용자 동작(클릭/키/터치) 때 오디오 잠금 자동 해제 — 버튼 안 눌러도 소리 남
 ['pointerdown','keydown','touchstart'].forEach(ev=>document.addEventListener(ev,_fmEnsureAudio,{once:true,capture:true}));
@@ -3421,9 +3426,15 @@ function toggleFastMoverAlarm(){
     _fmAlarmOn=!_fmAlarmOn;
     const btn=document.getElementById('fmAlarmBtn');
     if(_fmAlarmOn){
-        _fmEnsureAudio();
-        fmBeep(); // 켤 때 테스트 비프
         if(btn){btn.textContent='🔔 알람 ON';btn.style.background=R;btn.style.color='#fff';btn.style.borderColor=R;}
+        // resume() 끝난 뒤 테스트 비프 — 첫 클릭에 조용하던 문제 해결
+        _fmEnsureAudio().then(ctx=>{
+            fmBeep();
+            const st=document.getElementById('fmStatus');
+            if(st&&(!ctx||ctx.state!=='running')){
+                st.innerHTML='🔇 <b style="color:'+R+'">브라우저가 소리를 막음</b> — 탭 음소거 해제 / 시스템 볼륨 확인 후 다시 켜줘';
+            }
+        });
     }else{
         if(btn){btn.textContent='🔕 알람 OFF';btn.style.background='var(--bg-primary)';btn.style.color='var(--text-secondary)';btn.style.borderColor='var(--border)';}
     }
@@ -3492,7 +3503,7 @@ async function scanFastMovers(){
         }
     }
     if(_fmRecent.length>25)_fmRecent.length=25;
-    if(fresh>0&&_fmAlarmOn){_fmEnsureAudio();fmBeep();}
+    if(fresh>0&&_fmAlarmOn){_fmEnsureAudio().then(()=>fmBeep());}
     if(statusEl){
         statusEl.innerHTML=`감시 ${prices.size}개 · 기준 ${baseAgeS}초 전 · 임계값 ±${thr}% · <b style="color:${movers.length?R:TX}">${movers.length?`현재 ${movers.length}개 급변 중`:'급변 없음'}</b>`;
     }
