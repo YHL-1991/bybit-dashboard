@@ -3522,7 +3522,7 @@ async function scanFastMovers(){
    ═══════════════════════════════════ */
 let _cgFlows=null, _cgFlowsGen=null, _cgLastKey='', _cgRequested=new Set();
 let _cgPollTimer=null, _cgPollBase=null, _cgPollStart=0;
-const CG_FLOWS_URL='https://raw.githubusercontent.com/YHL-1991/bybit-dashboard/gh-data-cg/coinglass_flows.json';
+const CG_FLOWS_URL='/api/cg-flows';   // Railway 릴레이(신선 서빙, raw CDN 5~7분 지연 우회)
 const CG_POLL_MS=8000;         // 온디맨드: 8초마다 신선본 확인
 const CG_POLL_MAX_MS=120000;   // 최대 2분까지 대기
 // 검색한 코인을 백엔드에 등록 → 맥 데몬이 즉시 실시간 수집(아무 코인이나 커버)

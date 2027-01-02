@@ -220,8 +220,8 @@ async def _access_gate(request: Request, call_next):
     if not _GATE_ON:
         return await call_next(request)
     path = request.url.path
-    if path == "/api/cg-watch":
-        return await call_next(request)  # 순유입 관심목록: 맥 크론이 무인 조회(민감정보 아님)
+    if path in ("/api/cg-watch", "/api/cg-flows", "/api/cg-flows-push"):
+        return await call_next(request)  # 순유입 릴레이: 맥 데몬 무인 접근(공개 시세, 푸시는 토큰 보호)
     if not any(path.startswith(p) for p in _GATED_PREFIXES):
         return await call_next(request)  # 랜딩/로그인/초대/admin/정적 등은 통과
     if _valid_session(request.cookies.get(_COOKIE_NAME, "")):
@@ -1504,6 +1504,86 @@ async def api_cg_watch_add(request: Request):
         lst = lst[:40]          # 최근 40개만 유지(크론 실행시간 제한)
         _cg_watch_save(lst)
     return {"ok": True, "coins": lst}
+
+
+# ── 거래소 순유입 데이터 릴레이 (raw CDN 5~7분 지연 우회) ──
+# 맥 데몬이 긁은 순유입을 Railway 가 신선하게 서빙. 대시보드는 raw 대신 여기서 읽는다.
+#   GET  /api/cg-flows       : /tmp 캐시 서빙. 오래되면(>REFRESH) GitHub API(캐시없음)로 갱신.
+#   POST /api/cg-flows-push  : 맥 데몬이 직접 전송(토큰 설정 시 헤더 일치 필요) → 즉시 반영.
+import time as _time
+import urllib.request as _urlreq
+import hmac as _hmac
+
+_CG_FLOWS_FILE = _os.path.join(_tempfile.gettempdir(), "cg_flows.json")
+_cg_flows_lock = _threading.Lock()
+_CG_FLOWS_REFRESH = 75   # 캐시 이보다 오래되면 GitHub API 로 새로고침(레이트리밋 안전)
+_CG_FLOWS_GH_API = ("https://api.github.com/repos/YHL-1991/bybit-dashboard"
+                    "/contents/coinglass_flows.json?ref=gh-data-cg")
+_CG_PUSH_TOKEN = _os.environ.get("CG_PUSH_TOKEN", "")
+
+
+def _cg_flows_read_file():
+    try:
+        with open(_CG_FLOWS_FILE, "r", encoding="utf-8") as f:
+            return _json.load(f)
+    except Exception:
+        return None
+
+
+def _cg_flows_write_file(obj):
+    try:
+        with open(_CG_FLOWS_FILE, "w", encoding="utf-8") as f:
+            _json.dump(obj, f)
+    except Exception:
+        pass
+
+
+def _cg_flows_fetch_github():
+    try:
+        req = _urlreq.Request(_CG_FLOWS_GH_API, headers={
+            "Accept": "application/vnd.github.raw",
+            "User-Agent": "velox-dashboard"})
+        with _urlreq.urlopen(req, timeout=8) as r:
+            return _json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+@app.get("/api/cg-flows")
+async def api_cg_flows_get():
+    now = _time.time()
+    try:
+        age = now - _os.path.getmtime(_CG_FLOWS_FILE)
+    except Exception:
+        age = 1e9
+    if age < _CG_FLOWS_REFRESH:
+        cached = _cg_flows_read_file()
+        if cached is not None:
+            return cached
+    # 캐시 없음/오래됨 → GitHub API(신선)로 갱신
+    fresh = _cg_flows_fetch_github()
+    if fresh is not None:
+        with _cg_flows_lock:
+            _cg_flows_write_file(fresh)
+        return fresh
+    stale = _cg_flows_read_file()
+    return stale if stale is not None else {"flows": {}, "count": 0, "generated_at": None}
+
+
+@app.post("/api/cg-flows-push")
+async def api_cg_flows_push(request: Request):
+    if _CG_PUSH_TOKEN:
+        if not _hmac.compare_digest(request.headers.get("X-CG-Token", ""), _CG_PUSH_TOKEN):
+            return {"ok": False, "err": "token"}
+    try:
+        body = await request.json()
+    except Exception:
+        return {"ok": False, "err": "body"}
+    if not isinstance(body, dict) or not isinstance(body.get("flows"), dict):
+        return {"ok": False, "err": "shape"}
+    with _cg_flows_lock:
+        _cg_flows_write_file(body)
+    return {"ok": True, "count": len(body.get("flows", {}))}
 
 
 @app.get("/api/volume-alerts")
